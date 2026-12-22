@@ -1,0 +1,75 @@
+# CLIProxyAPI 并发限制插件配置示例
+#
+# 复制到 CLIProxyAPI 的 config.yaml 并替换管理密钥、客户端密钥与凭据。
+# 插件是轻量的并发限制器：不接管路由、不读取请求体，未配置的凭据完全不受影响。
+config-version: 8
+
+server:
+  host: "127.0.0.1"
+  port: 8317
+
+management:
+  allow-remote: false
+  secret-key: "replace-with-management-password"
+  disable-control-panel: true
+
+access:
+  api-keys:
+    - "replace-with-client-api-key"
+
+# CPA 自己的凭据存储目录（文件型凭据 JSON）。
+oauth:
+  auth-dir: "./auths"
+
+routing:
+  strategy: "round-robin"
+  # 会话亲和让同一会话尽量落回同一凭据；粘性池配合它才能发挥作用。
+  session-affinity: true
+  session-affinity-ttl: "1h"
+  retry:
+    request-retry: 3
+    max-retry-credentials: 0
+    max-retry-interval: 30
+
+plugins:
+  enabled: true
+  dir: "./plugins"
+  # 在 CPA 插件商店添加此源后，可直接安装 Concurrency limit。
+  store-sources:
+    - "https://raw.githubusercontent.com/fengwk/cliproxyapi-concurrency-limit/main/registry.json"
+  configs:
+    cliproxyapi-concurrency-limit:
+      enabled: true
+      # 默认上限：整数等价于 {admission: N, sticky: 0}；0（或 {0,0}）表示不限。
+      # 未单独配置的凭据沿用此级别；显式 0 会覆盖更低的级别。
+      default: 0
+      # 按 HostAuthFileEntry.Provider 配置，例如 codex、claude、gemini、
+      # openai-compatibility。
+      providers:
+        codex:
+          admission: 8
+          sticky: 2
+        commandcode: 2
+      # 按 selected_auth_id 配置（文件型凭据通常是相对 auth-dir 的文件名；
+      # 配置内的 API key 凭据 ID 由 key/base_url/proxy 哈希得到，变更后会变化，
+      # 因此优先使用 provider 级别的限制）。
+      auths:
+        "codex-foo@example.com.json":
+          admission: 3
+          sticky: 1
+      # 会话粘性有效期：成功请求写入的 warm 绑定超过该窗口后失效。
+      warm_window: 5m
+      # 拒绝时 429 响应携带的 Retry-After（秒）。
+      retry_after: 1
+      # 超过该时长的租约会被回收并打印告警日志（防止未完成的请求永久占用槽位）。
+      max_lease_age: 2h
+
+# 原生插件库安装位置（参见 `make build` 与 release 包）：
+#   <plugins.dir>/<goos>/<goarch>/cliproxyapi-concurrency-limit.so
+#
+# 管理接口（需要 CPA 管理密钥）：
+#   GET /v0/management/plugins/cliproxyapi-concurrency-limit/usage
+#   资源页面（公开、无密钥）：
+#   GET /v0/resource/plugins/cliproxyapi-concurrency-limit/ui
+#   页面保存配置走 CPA 自带的：
+#   PATCH /v0/management/plugins/cliproxyapi-concurrency-limit/config

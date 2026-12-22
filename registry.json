@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "id": "cliproxyapi-concurrency-limit",
+      "name": "Concurrency limit",
+      "description": "Per-credential in-flight concurrency limits for CLIProxyAPI with admission and sticky session pools.",
+      "author": "fengwk",
+      "repository": "https://github.com/fengwk/cliproxyapi-concurrency-limit",
+      "license": "MIT",
+      "tags": ["concurrency", "rate-limit", "routing"],
+      "install": {
+        "type": "github-release"
+      }
+    }
+  ]
+}

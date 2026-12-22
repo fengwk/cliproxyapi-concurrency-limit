@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>CONCURRENCY LIMIT · 并发限制</title>
+<link rel="stylesheet" href="./ui.css">
+</head>
+<body>
+<noscript><p class="noscript">此管理页面需要启用 JavaScript。只有验证成功的 CPA 管理密钥会被记住。</p></noscript>
+<div id="workspace" class="workspace">
+  <section id="login-view" class="auth-view" aria-labelledby="login-heading" hidden>
+    <div class="auth-card">
+      <div class="auth-eyebrow">
+        <span class="auth-mark" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path></svg>
+        </span>
+        <span>CLIProxyAPI 插件</span>
+      </div>
+      <h1 id="login-heading">登录并发限制</h1>
+      <p class="auth-subtitle">输入 CPA 管理密钥，登录后管理每个凭据的在途并发上限。</p>
+      <p id="insecure-warning" class="alert alert-error" role="alert" hidden>当前页面既非 HTTPS，也不是本机地址，出于安全考虑已禁用登录。请改用 HTTPS，或在本机（localhost / 127.0.0.1 / [::1]）打开本页面。</p>
+      <p id="login-error" class="alert alert-error" role="alert" hidden></p>
+      <p id="login-warning" class="alert alert-warning" role="status" hidden></p>
+      <form id="auth-form" autocomplete="off" novalidate>
+        <div class="field">
+          <label for="mgmt-key">CPA 管理密钥</label>
+          <div class="password-control">
+            <input id="mgmt-key" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="mgmt-key-hint">
+            <button id="toggle-key-visibility" class="icon-button password-toggle" type="button" aria-label="显示密钥" aria-pressed="false" title="显示密钥">
+              <svg class="icon icon-eye" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"></path><circle cx="12" cy="12" r="2.5"></circle></svg>
+            </button>
+          </div>
+          <p id="mgmt-key-hint" class="hint">密钥只随请求头发送，不写入 URL、日志或页面文本。</p>
+        </div>
+        <label class="checkbox-row" for="remember-login">
+          <input id="remember-login" type="checkbox" checked>
+          <span>记住登录（仅限可信设备）</span>
+        </label>
+        <p class="hint login-remember-hint">勾选后，管理密钥将保存在此浏览器；不勾选仅在当前会话有效。</p>
+        <button id="login-submit" type="submit" class="btn btn-primary btn-block">登录</button>
+      </form>
+      <div class="login-theme-row">
+        <label for="login-theme">外观</label>
+        <select id="login-theme" aria-label="外观">
+          <option value="auto">跟随系统</option>
+          <option value="light">暖灰</option>
+          <option value="white">纯白</option>
+          <option value="dark">深色</option>
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">CL</span>
+        <div class="brand-copy">
+          <p class="brand-name">并发限制</p>
+          <p class="brand-support"><code>cliproxyapi-concurrency-limit</code></p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <label class="theme-label" for="theme-select">外观</label>
+        <select id="theme-select" class="theme-select" aria-label="外观">
+          <option value="auto">跟随系统</option>
+          <option value="light">暖灰</option>
+          <option value="white">纯白</option>
+          <option value="dark">深色</option>
+        </select>
+      </div>
+    </header>
+
+    <main id="main-content" class="content">
+      <div class="content-inner">
+        <div id="storage-warning-app" class="alert alert-warning app-alert" role="status" hidden></div>
+
+        <section class="page" aria-labelledby="limits-heading">
+          <div class="page-head">
+            <div class="page-head-copy">
+              <h1 id="limits-heading">并发限制</h1>
+              <p id="status" class="status" role="status" aria-live="polite">尚未加载。</p>
+            </div>
+            <div class="page-actions">
+              <button id="reload-btn" type="button" class="btn btn-secondary">刷新用量</button>
+              <button id="logout-btn" type="button" class="btn btn-danger-outline">退出登录</button>
+            </div>
+          </div>
+
+          <p id="dirty-badge" class="dirty-badge" hidden>
+            <span class="dot dot-warning" aria-hidden="true"></span>
+            有未保存的修改
+          </p>
+
+          <section class="card" aria-labelledby="default-heading">
+            <div class="card-head">
+              <h2 id="default-heading" class="card-title">默认上限</h2>
+              <p class="card-description">未单独配置的凭据沿用此处的放宽上限；0 表示不限。</p>
+            </div>
+            <div class="limit-form">
+              <div class="field">
+                <label for="default-admission">准入并发</label>
+                <input id="default-admission" type="number" min="0" step="1" inputmode="numeric" value="0">
+              </div>
+              <div class="field">
+                <label for="default-sticky">粘性并发</label>
+                <input id="default-sticky" type="number" min="0" step="1" inputmode="numeric" value="0">
+              </div>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="providers-heading">
+            <div class="card-head">
+              <h2 id="providers-heading" class="card-title">按提供商</h2>
+              <p class="card-description">空值表示继承默认上限；整数表示仅设置准入并发。</p>
+            </div>
+            <div id="provider-groups" class="provider-groups">
+              <p class="empty-cell">尚未加载。</p>
+            </div>
+          </section>
+
+          <section id="stale-card" class="card" aria-labelledby="stale-heading" hidden>
+            <div class="card-head">
+              <h2 id="stale-heading" class="card-title">失效配置</h2>
+              <p class="card-description">这些 auth 配置项指向不存在的凭据。</p>
+            </div>
+            <ul id="stale-list" class="stale-list"></ul>
+          </section>
+
+          <div class="draft-actions">
+            <p id="save-status" class="draft-status" role="status" aria-live="polite"></p>
+            <div class="page-actions">
+              <button id="discard-btn" type="button" class="btn btn-secondary" disabled>放弃修改</button>
+              <button id="save-btn" type="button" class="btn btn-primary" disabled>保存配置</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+
+<script src="./ui.js" defer></script>
+</body>
+</html>

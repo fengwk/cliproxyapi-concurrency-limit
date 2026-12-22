@@ -1,0 +1,190 @@
+name: release
+
+# Publishing is manual only: a human pushes a vX.Y.Z tag or runs this workflow
+# with an explicit existing tag. Nothing here creates tags, pushes commits, runs
+# on a schedule, or reacts to CI -- there is no auto-release controller.
+#
+# The build matrix produces one archive per target; the publish job assembles
+# checksums.txt and creates one GitHub Release for the tag. The release is
+# created as a draft, every asset is uploaded, and only then is it published, so
+# a failed upload never leaves a half-published release.
+run-name: release ${{ inputs.tag || github.ref_name }}
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Validate release tag
+        env:
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "release: refusing invalid tag" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify the tagged source
+        run: |
+          go mod verify
+          make test
+          make race
+          make static
+          for script in scripts/*.sh; do bash -n "$script"; done
+
+      - name: Build pinned CPA host
+        run: bash scripts/build-cpa-host.sh "v8.1.36" "$RUNNER_TEMP/cpa/cli-proxy-api"
+
+      - name: Verify real-host integration
+        env:
+          CPA_BINARY: ${{ runner.temp }}/cpa/cli-proxy-api
+        run: make integration
+
+  build:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            runner: ubuntu-24.04
+          - goos: linux
+            goarch: arm64
+            runner: ubuntu-24.04-arm
+          - goos: darwin
+            goarch: arm64
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - name: Validate release tag
+        env:
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "release: refusing '$TAG'; push or dispatch an existing vX.Y.Z tag" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve plugin version
+        id: version
+        env:
+          PLUGIN_VERSION: ${{ env.RELEASE_TAG }}
+        run: |
+          echo "version=$(bash scripts/plugin-version.sh)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build native plugin
+        run: make build VERSION=${{ steps.version.outputs.version }}
+
+      - name: Package archive
+        env:
+          COMMIT: ${{ steps.version.outputs.commit }}
+        run: >-
+          bash scripts/package-plugin.sh
+          "${{ steps.version.outputs.version }}"
+          "${{ matrix.goos }}"
+          "${{ matrix.goarch }}"
+          "$RUNNER_TEMP/pkg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ runner.temp }}/pkg/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: pkg
+          merge-multiple: true
+
+      - name: Assemble checksums.txt
+        run: |
+          cd pkg
+          : > checksums.txt
+          for f in ./*.zip.sha256; do
+            cat "$f" >> checksums.txt
+          done
+          sort -k2 checksums.txt -o checksums.txt
+          rm -f ./*.zip.sha256
+          cat checksums.txt
+
+      - name: Verify release assets
+        env:
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          commit="$(git rev-parse HEAD)"
+          sdk="$(awk '$1 == "github.com/router-for-me/CLIProxyAPI/v8" { print $1 " " $2; exit }' go.mod)"
+          python3 scripts/verify-release-assets.py pkg \
+            --version "${TAG#v}" --commit "$commit" --sdk "$sdk"
+          test -s "docs/release-notes-${TAG}.md"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" \
+            --verify-tag \
+            --draft \
+            --title "$TAG" \
+            --notes-file "docs/release-notes-${TAG}.md" \
+            pkg/*.zip pkg/checksums.txt
+          gh release edit "$TAG" --draft=false
