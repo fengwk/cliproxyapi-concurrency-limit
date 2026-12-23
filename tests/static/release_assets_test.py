@@ -214,17 +214,17 @@ class ReleaseAssetsTest(unittest.TestCase):
         }
         self.write_release(archives=archives)
         result = self.run_verifier()
-        self.assert_rejected(result, "exactly the three release archives")
+        self.assert_rejected(result, "exactly the 3 release archives")
 
     def test_extra_file_is_rejected(self):
         self.write_release(extra={"notes.txt": b"nope\n"})
         result = self.run_verifier()
-        self.assert_rejected(result, "exactly the three release archives")
+        self.assert_rejected(result, "exactly the 3 release archives")
 
     def test_symlink_in_directory_is_rejected(self):
         self.write_release(extra={"extra.zip": "checksums.txt"})
         result = self.run_verifier()
-        self.assert_rejected(result, "exactly the three release archives")
+        self.assert_rejected(result, "exactly the 3 release archives")
 
     def test_checksum_mismatch_is_rejected(self):
         archives = {
@@ -269,7 +269,7 @@ class ReleaseAssetsTest(unittest.TestCase):
     def test_wrong_version_is_rejected(self):
         self.write_release()
         result = self.run_verifier(version="1.2.4")
-        self.assert_rejected(result, "exactly the three release archives")
+        self.assert_rejected(result, "exactly the 3 release archives")
 
     def test_wrong_sdk_is_rejected(self):
         self.write_release()
