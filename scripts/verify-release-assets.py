@@ -2,7 +2,7 @@
 """Verify a Concurrency limit release asset directory.
 
 The directory must contain exactly the three native plugin archives and
-checksums.txt. Archive members, metadata and native headers are checked
+checksums.txt (--without-darwin: the two Linux archives). Archive members, metadata and native headers are checked
 without executing any library.
 """
 
@@ -45,6 +45,11 @@ def parse_args(argv):
         required=True,
         help="CLIProxyAPI SDK module and version, e.g. 'github.com/router-for-me/CLIProxyAPI/v8 v8.0.23'",
     )
+    parser.add_argument(
+        "--without-darwin",
+        action="store_true",
+        help="verify the Linux-only first stage of a release",
+    )
     return parser.parse_args(argv)
 
 
@@ -63,22 +68,22 @@ def archive_name(version, goos, goarch):
     return "{0}_{1}_{2}_{3}.zip".format(PLUGIN_ID, version, goos, goarch)
 
 
-def expected_names(version):
-    names = [archive_name(version, goos, goarch) for goos, goarch, _ext in TARGETS]
+def expected_names(version, targets):
+    names = [archive_name(version, goos, goarch) for goos, goarch, _ext in targets]
     names.append("checksums.txt")
     return names
 
 
-def inspect_directory(asset_dir, version):
+def inspect_directory(asset_dir, version, targets):
     if not os.path.isdir(asset_dir) or os.path.islink(asset_dir):
         fail("asset directory is missing")
     try:
         entries = os.listdir(asset_dir)
     except OSError:
         fail("asset directory cannot be listed")
-    expected = expected_names(version)
+    expected = expected_names(version, targets)
     if sorted(entries) != sorted(expected):
-        fail("asset directory must contain exactly the three release archives and checksums.txt")
+        fail("asset directory must contain exactly the {0} release archives and checksums.txt".format(len(targets)))
     for name in expected:
         path = os.path.join(asset_dir, name)
         if os.path.islink(path) or not os.path.isfile(path):
@@ -86,7 +91,7 @@ def inspect_directory(asset_dir, version):
     return {name: os.path.join(asset_dir, name) for name in expected}
 
 
-def parse_checksums(path, version):
+def parse_checksums(path, version, targets):
     try:
         raw = open(path, "rb").read()
     except OSError:
@@ -102,10 +107,10 @@ def parse_checksums(path, version):
     lines = text.split("\n")
     if lines and lines[-1] == "":
         lines = lines[:-1]
-    if len(lines) != 3 or any(line == "" for line in lines):
-        fail("checksums.txt must contain exactly three entries")
+    if len(lines) != len(targets) or any(line == "" for line in lines):
+        fail("checksums.txt must contain exactly {0} entries".format(len(targets)))
 
-    wanted = [archive_name(version, goos, goarch) for goos, goarch, _ext in TARGETS]
+    wanted = [archive_name(version, goos, goarch) for goos, goarch, _ext in targets]
     seen = {}
     for line in lines:
         parts = line.split("  ")
@@ -127,7 +132,7 @@ def parse_checksums(path, version):
             fail("checksums.txt names an unexpected archive")
         seen[name] = digest
     if sorted(seen) != sorted(wanted):
-        fail("checksums.txt must name exactly the three release archives")
+        fail("checksums.txt must name exactly the {0} release archives".format(len(targets)))
     return seen
 
 
@@ -257,9 +262,10 @@ def verify_archive(path, version, commit, sdk, goos, goarch):
 def main(argv):
     args = parse_args(argv)
     require_identity(args.version, args.commit)
-    paths = inspect_directory(args.asset_dir, args.version)
-    checksums = parse_checksums(paths["checksums.txt"], args.version)
-    for goos, goarch, _ext in TARGETS:
+    targets = [t for t in TARGETS if not (args.without_darwin and t[0] == "darwin")]
+    paths = inspect_directory(args.asset_dir, args.version, targets)
+    checksums = parse_checksums(paths["checksums.txt"], args.version, targets)
+    for goos, goarch, _ext in targets:
         name = archive_name(args.version, goos, goarch)
         actual = sha256_file(paths[name])
         if actual != checksums[name]:

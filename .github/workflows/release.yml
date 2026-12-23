@@ -4,10 +4,10 @@ name: release
 # with an explicit existing tag. Nothing here creates tags, pushes commits, runs
 # on a schedule, or reacts to CI -- there is no auto-release controller.
 #
-# The build matrix produces one archive per target; the publish job assembles
-# checksums.txt and creates one GitHub Release for the tag. The release is
-# created as a draft, every asset is uploaded, and only then is it published, so
-# a failed upload never leaves a half-published release.
+# The publish job assembles checksums.txt for the Linux archives and creates one
+# GitHub Release for the tag: created as a draft, uploaded, then published, so a
+# failed upload never leaves a half-published release. The darwin job then adds
+# its archive and updates checksums.txt.
 run-name: release ${{ inputs.tag || github.ref_name }}
 on:
   push:
@@ -85,9 +85,6 @@ jobs:
           - goos: linux
             goarch: arm64
             runner: ubuntu-24.04-arm
-          - goos: darwin
-            goarch: arm64
-            runner: macos-latest
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -147,6 +144,13 @@ jobs:
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
 
+      # Release tooling comes from the workflow commit, so re-publishing an
+      # older tag uses the current verifier.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-tools
+
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -170,7 +174,7 @@ jobs:
         run: |
           commit="$(git rev-parse HEAD)"
           sdk="$(awk '$1 == "github.com/router-for-me/CLIProxyAPI/v8" { print $1 " " $2; exit }' go.mod)"
-          python3 scripts/verify-release-assets.py pkg \
+          python3 .release-tools/scripts/verify-release-assets.py pkg --without-darwin \
             --version "${TAG#v}" --commit "$commit" --sdk "$sdk"
           test -s "docs/release-notes-${TAG}.md"
 
@@ -188,3 +192,78 @@ jobs:
             --notes-file "docs/release-notes-${TAG}.md" \
             pkg/*.zip pkg/checksums.txt
           gh release edit "$TAG" --draft=false
+
+  # Hosted macOS runners can queue until GitHub cancels the job, so this archive
+  # is added to the published release and never blocks the Linux ones. If it is
+  # cancelled, re-run the failed job.
+  darwin:
+    needs: publish
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Validate release tag
+        env:
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "release: refusing '$TAG'; push or dispatch an existing vX.Y.Z tag" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve plugin version
+        id: version
+        env:
+          PLUGIN_VERSION: ${{ env.RELEASE_TAG }}
+        run: |
+          echo "version=$(bash scripts/plugin-version.sh)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build native plugin
+        run: make build VERSION=${{ steps.version.outputs.version }}
+
+      - name: Package archive
+        env:
+          COMMIT: ${{ steps.version.outputs.commit }}
+        run: >-
+          bash scripts/package-plugin.sh
+          "${{ steps.version.outputs.version }}"
+          "darwin"
+          "arm64"
+          "$RUNNER_TEMP/pkg"
+
+      # Release tooling comes from the workflow commit, so re-publishing an
+      # older tag uses the current verifier.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-tools
+
+      - name: Add archive to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ env.RELEASE_TAG }}
+          COMMIT: ${{ steps.version.outputs.commit }}
+        run: |
+          set -euo pipefail
+          mkdir pkg
+          gh release download "$TAG" --dir pkg --pattern '*_linux_*.zip' --pattern checksums.txt
+          grep -v '_darwin_' pkg/checksums.txt > linux.sums
+          cat linux.sums "$RUNNER_TEMP"/pkg/*.zip.sha256 | sort -k2 > pkg/checksums.txt
+          cp "$RUNNER_TEMP"/pkg/*.zip pkg/
+          sdk="$(awk '$1 == "github.com/router-for-me/CLIProxyAPI/v8" { print $1 " " $2; exit }' go.mod)"
+          python3 .release-tools/scripts/verify-release-assets.py pkg \
+            --version "${TAG#v}" --commit "$COMMIT" --sdk "$sdk"
+          gh release upload "$TAG" pkg/*_darwin_*.zip --clobber
+          gh release upload "$TAG" pkg/checksums.txt --clobber

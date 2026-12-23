@@ -131,7 +131,7 @@ class ReleaseAssetsTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_verifier(self, version=VERSION, commit=COMMIT, sdk=SDK, asset_dir=None):
+    def run_verifier(self, version=VERSION, commit=COMMIT, sdk=SDK, asset_dir=None, flags=()):
         cmd = [
             sys.executable,
             SCRIPT,
@@ -142,6 +142,7 @@ class ReleaseAssetsTest(unittest.TestCase):
             commit,
             "--sdk",
             sdk,
+            *flags,
         ]
         return subprocess.run(cmd, capture_output=True, text=True)
 
@@ -184,6 +185,19 @@ class ReleaseAssetsTest(unittest.TestCase):
         self.assertIn("linux/amd64 ok", result.stdout)
         self.assertIn("linux/arm64 ok", result.stdout)
         self.assertIn("darwin/arm64 ok", result.stdout)
+
+    def test_linux_stage_requires_exactly_the_linux_archives(self):
+        self.write_release()
+        self.assert_rejected(self.run_verifier(flags=("--without-darwin",)), "exactly the 2 release archives")
+        os.remove(os.path.join(self.asset_dir, archive_name(VERSION, "darwin", "arm64")))
+        self.write_release(archives={
+            archive_name(VERSION, goos, goarch): build_zip(goos, goarch)
+            for goos, goarch, _ext in TARGETS
+            if goos == "linux"
+        })
+        result = self.run_verifier(flags=("--without-darwin",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_rejected(self.run_verifier(), "exactly the 3 release archives")
 
     def test_help_is_available(self):
         result = subprocess.run([sys.executable, SCRIPT, "--help"], capture_output=True, text=True)
