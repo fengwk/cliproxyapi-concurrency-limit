@@ -182,7 +182,9 @@ func TestCompletedTombstoneBounded(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	eng.now = func() time.Time { return now }
 	for i := 0; i < maxCompletedEntries+500; i++ {
-		eng.complete("req-"+itoa(i), false)
+		id := "req-" + itoa(i)
+		eng.admit(id, "a", "", "", "", Limits{Admission: 1}, time.Minute)
+		eng.complete(id, false)
 	}
 	eng.mu.Lock()
 	size := len(eng.completed)
@@ -207,26 +209,15 @@ func TestCompletedTombstoneBounded(t *testing.T) {
 	}
 }
 
-// TestCompletionWithoutLeaseStillTombstones proves a completion for a request
-// that never held a lease (e.g. another plugin or an unlimited attempt) still
-// records the tombstone without touching counts.
-func TestCompletionWithoutLeaseStillTombstones(t *testing.T) {
+// TestUnlimitedRequestsStoreNothing proves unlimited credentials leave no state.
+func TestUnlimitedRequestsStoreNothing(t *testing.T) {
 	tm := newTestManager(t)
-	tm.configure(`
-providers:
-  codex:
-    admission: 1
-`)
-	tm.host.setEntries(pluginapi.HostAuthFileEntry{ID: "codex-a", Provider: "codex"})
-	tm.complete("never-leased", "failed")
-	if got := tm.m.eng.snapshot(); len(got) != 0 {
-		t.Fatalf("completion without lease changed counts: %+v", got)
-	}
-	tm.m.eng.mu.Lock()
-	_, ok := tm.m.eng.completed["never-leased"]
-	tm.m.eng.mu.Unlock()
-	if !ok {
-		t.Fatal("completion without lease did not record a tombstone")
+	tm.configure("default: 0")
+	tm.afterAuth(afterAuthCall{RequestID: "r1", Metadata: sessionMetadata("a", "s")})
+	tm.complete("r1", "succeeded")
+	e := tm.m.eng
+	if n := len(e.leases) + len(e.counts) + len(e.warm) + len(e.completed); n != 0 {
+		t.Fatalf("unlimited request stored %d entries", n)
 	}
 }
 

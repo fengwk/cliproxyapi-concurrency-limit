@@ -98,7 +98,7 @@ function formatUsage(effective, inUse) {
   var usedAdmission = toNonNegativeInt(used.admission);
   var usedSticky = toNonNegativeInt(used.sticky);
   if (admission === 0 && sticky === 0) {
-    return "不限 · 在途 " + (usedAdmission + usedSticky);
+    return "不限";
   }
   var parts = [];
   if (sticky > 0) {
@@ -132,6 +132,7 @@ function normalizeUsagePayload(payload) {
     auths: [],
     groups: [],
     stale: [],
+    listOk: true,
     config: { default: { admission: 0, sticky: 0 }, providers: {}, auths: {} }
   };
   if (!isPlainObject(payload)) {
@@ -178,7 +179,7 @@ function normalizeUsagePayload(payload) {
       }
     }
   }
-  return { ok: true, auths: auths, groups: groups, stale: stale, config: config };
+  return { ok: true, auths: auths, groups: groups, stale: stale, listOk: payload.auth_list_ok !== false, config: config };
 }
 
 function normalizeLimits(raw) {
@@ -234,7 +235,9 @@ function cloneConfigDraft(config) {
 }
 
 function limitsToDraft(lim) {
-  var admission = lim && lim.admission ? String(toNonNegativeInt(lim.admission)) : "";
+  // An existing entry with admission 0 is an explicit "unlimited" override and
+  // must stay distinct from an empty field, which means inherit.
+  var admission = lim ? String(toNonNegativeInt(lim.admission)) : "";
   var sticky = lim && lim.sticky ? String(toNonNegativeInt(lim.sticky)) : "";
   return { admission: admission, sticky: sticky };
 }
@@ -270,7 +273,7 @@ function buildConfigPatch(draft) {
       if (!admission.ok || !sticky.ok) {
         return { ok: false, payload: null, error: "并发上限必须是非负整数或留空继承。" };
       }
-      if (admission.empty && sticky.empty) {
+      if (admission.empty && sticky.value === 0) {
         continue;
       }
       var admissionValue = admission.empty ? 0 : admission.value;
@@ -617,6 +620,7 @@ function initUi() {
   var draft = cloneConfigDraft(usageData.config);
   var savedSignature = draftSignature(savedDraft);
   var pollTimer = null;
+  var LIST_FAILED_TEXT = "获取凭据列表失败，当前显示可能不完整。";
 
   function showLogin() {
     if (el.appShell) el.appShell.hidden = true;
@@ -809,7 +813,8 @@ function initUi() {
       if (el.mgmtKey) el.mgmtKey.value = "";
       showApp();
       renderAll();
-      setStatus(usageData.auths.length ? "已加载 " + usageData.auths.length + " 个凭据。" : "暂无凭据。", usageData.auths.length ? "ok" : "info");
+      if (!usageData.listOk) setStatus(LIST_FAILED_TEXT, "error");
+      else setStatus(usageData.auths.length ? "已加载 " + usageData.auths.length + " 个凭据。" : "暂无凭据。", usageData.auths.length ? "ok" : "info");
       startPolling();
     } catch (error) {
       if (ticket !== generation) return;
@@ -905,7 +910,7 @@ function initUi() {
     if (!groups.length) {
       var empty = doc.createElement("p");
       empty.className = "empty-cell";
-      empty.textContent = "暂无凭据。";
+      empty.textContent = usageData.listOk ? "暂无凭据。" : LIST_FAILED_TEXT;
       el.providerGroups.appendChild(empty);
       syncInputsDisabled(busy || !secureContext);
       return;
@@ -955,7 +960,7 @@ function initUi() {
         idLine.className = "auth-id";
         idLine.textContent = row.id;
         nameCell.appendChild(idLine);
-        if (row.level) {
+        if (row.level && row.level !== "unlimited") {
           var level = doc.createElement("span");
           level.className = "level-badge";
           level.textContent = formatLevel(row.level);
@@ -1060,7 +1065,7 @@ function initUi() {
           savedSignature = draftSignature(savedDraft);
         }
       }
-      if (manual) setStatus("已刷新用量。", "ok");
+      if (manual) setStatus(usageData.listOk ? "已刷新用量。" : LIST_FAILED_TEXT, usageData.listOk ? "ok" : "error");
     } catch (err) {
       if (err.status === 401) return;
       if (manual) setStatus("无法连接 CPA 管理接口，请确认地址与网络。", "error");

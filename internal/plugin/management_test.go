@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -204,5 +205,36 @@ func TestManagementUnknownRouteIs404(t *testing.T) {
 	status, _, _ := tm.managementGet("/v0/management/plugins/" + PluginID + "/nope")
 	if status != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", status)
+	}
+}
+
+func TestManagementUsageListFailureIsNotStale(t *testing.T) {
+	tm := newTestManager(t)
+	tm.configure("{providers: {codex: 2}, auths: {foo.json: 1, 'claude:apikey:abc': 1}}")
+	usage := func() (p usagePayload) {
+		t.Helper()
+		_, body, _ := tm.managementGet("/v0/management/plugins/" + PluginID + "/usage")
+		if err := json.Unmarshal(body, &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	tm.host.setError(errors.New("down"))
+	if p := usage(); p.ListOK || len(p.Stale) != 0 {
+		t.Fatalf("failed listing: ok=%v stale=%v", p.ListOK, p.Stale)
+	}
+	// Host that lists no config API keys: only the file auth is provably gone.
+	tm.host.setEntries(pluginapi.HostAuthFileEntry{ID: "bar.json", Provider: "gemini"})
+	p := usage()
+	if !p.ListOK || len(p.Stale) != 1 || p.Stale[0] != "foo.json" {
+		t.Fatalf("ok=%v stale=%v", p.ListOK, p.Stale)
+	}
+	if len(p.Groups) != 2 || p.Groups[0].Provider != "codex" {
+		t.Fatalf("configured provider without auths missing: %+v", p.Groups)
+	}
+	// Host that does list them: a missing config API key is stale.
+	tm.host.setEntries(pluginapi.HostAuthFileEntry{ID: "claude:apikey:other", Provider: "claude"})
+	if p := usage(); len(p.Stale) != 2 {
+		t.Fatalf("stale = %v", p.Stale)
 	}
 }

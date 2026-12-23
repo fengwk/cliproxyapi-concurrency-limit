@@ -25,7 +25,7 @@ const PluginName = "Concurrency limit"
 const GitHubRepository = "https://github.com/fengwk/cliproxyapi-concurrency-limit"
 
 // Version is overridden at build time through -ldflags.
-var Version = "0.1.0"
+var Version = "0.1.1"
 
 // minimumHostSchema is the oldest host plugin schema this plugin supports.
 // CLIProxyAPI v8.0.80 reports schema 10 and implements credential-scoped

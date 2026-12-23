@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	// authRefreshInterval bounds host.auth.list refreshes to at most once per 5s.
+	// authRefreshInterval bounds how often one unknown auth ID may trigger a
+	// host.auth.list refresh.
 	authRefreshInterval = 5 * time.Second
 	// maintenanceInterval drives the light ticker that expires warm entries and
 	// reclaims stale leases even when no traffic passes through the plugin.
@@ -56,7 +57,7 @@ type Manager struct {
 	inflight    chan struct{} // closed when the in-flight host.auth.list refresh finishes
 	auths       map[string]pluginapi.HostAuthFileEntry
 	ordered     []pluginapi.HostAuthFileEntry
-	lastAttempt time.Time
+	misses      map[string]time.Time // unknown auth ID -> last failed lookup
 	refreshFail bool
 	tickMu      sync.Mutex
 	tickStop    chan struct{}
@@ -80,6 +81,7 @@ func NewManager(bridge *Bridge) *Manager {
 		bridge: bridge,
 		now:    time.Now,
 		auths:  map[string]pluginapi.HostAuthFileEntry{},
+		misses: map[string]time.Time{},
 	}
 	m.eng = newEngine(m.now, logFn)
 	m.cfg = defaultConfig()
@@ -276,44 +278,68 @@ func (m *Manager) handleComplete(request []byte) ([]byte, error) {
 	return okEnvelope(struct{}{})
 }
 
-// providerFor returns the cached provider key for an auth ID. A cache miss
-// triggers a rate-limited host.auth.list refresh; when the lookup fails only
-// auths[id] and default apply, which this empty result produces.
+// providerFor returns the provider key for an auth ID. An ID missing from the
+// cache triggers a host.auth.list refresh right away, so a newly added
+// credential is limited from its first request. An ID that a refresh did not
+// find is remembered for authRefreshInterval to bound repeated lookups; until
+// then only auths[id] and default apply, which this empty result produces.
 func (m *Manager) providerFor(authID string) string {
 	m.authMu.Lock()
-	if entry, ok := m.auths[authID]; ok {
-		provider := strings.TrimSpace(entry.Provider)
+	for {
+		if entry, ok := m.auths[authID]; ok {
+			m.authMu.Unlock()
+			return strings.TrimSpace(entry.Provider)
+		}
+		if provider := configAuthProvider(authID); provider != "" {
+			m.authMu.Unlock()
+			return provider
+		}
+		at, missed := m.misses[authID]
+		if m.bridge == nil || (missed && m.now().Sub(at) < authRefreshInterval) {
+			m.authMu.Unlock()
+			return ""
+		}
+		// Wait for a refresh already in flight, then look again: it may have
+		// started before this credential was added.
+		if wait := m.inflight; wait != nil {
+			m.authMu.Unlock()
+			<-wait
+			m.authMu.Lock()
+			continue
+		}
+		done := m.beginRefreshLocked()
 		m.authMu.Unlock()
-		return provider
+		m.finishRefresh(done, authID)
+		m.authMu.Lock()
 	}
-	m.authMu.Unlock()
+}
 
-	m.refreshAuths()
-
-	m.authMu.Lock()
-	defer m.authMu.Unlock()
-	if entry, ok := m.auths[authID]; ok {
-		return strings.TrimSpace(entry.Provider)
+// configAuthProvider derives the provider key from the ID CPA synthesizes for a
+// config.yaml API key ("claude:apikey:<hash>", "openai-compatibility:<name>:<hash>").
+// Hosts before v8.1.34 omit these credentials from host.auth.list, so without
+// this their provider-level limits would silently not apply.
+func configAuthProvider(authID string) string {
+	end := strings.LastIndex(authID, ":")
+	if end <= 0 {
+		return ""
+	}
+	kind := authID[:end]
+	if name, ok := strings.CutPrefix(kind, "openai-compatibility:"); ok {
+		// Mirrors the host's OpenAICompatibleProviderKey.
+		if name == "openai-compatibility" || strings.HasPrefix(name, "openai-compatible-") {
+			return name
+		}
+		return "openai-compatible-" + name
+	}
+	if provider, ok := strings.CutSuffix(kind, ":apikey"); ok && !strings.Contains(provider, ":") {
+		return provider
 	}
 	return ""
 }
 
-// refreshAuths reloads host.auth.list at most once per authRefreshInterval.
-// Refreshes are single-flight: a cache miss that finds a refresh in progress
-// waits for that refresh (an in-process host listing) instead of starting a
-// second one or proceeding with an empty cache, which would resolve the
-// credential as unlimited and let it bypass provider-level limits.
-func (m *Manager) refreshAuths() {
-	m.refresh(false)
-}
-
-// forceRefreshAuths reloads host.auth.list ignoring the rate limit. The usage
-// management endpoint calls it opportunistically.
+// forceRefreshAuths reloads host.auth.list for the usage management endpoint,
+// or waits for a refresh already in flight.
 func (m *Manager) forceRefreshAuths() {
-	m.refresh(true)
-}
-
-func (m *Manager) refresh(force bool) {
 	if m == nil || m.bridge == nil {
 		return
 	}
@@ -323,17 +349,32 @@ func (m *Manager) refresh(force bool) {
 		<-wait
 		return
 	}
-	now := m.now()
-	if !force && !m.lastAttempt.IsZero() && now.Sub(m.lastAttempt) < authRefreshInterval {
-		m.authMu.Unlock()
-		return
-	}
+	done := m.beginRefreshLocked()
+	m.authMu.Unlock()
+	m.finishRefresh(done, "")
+}
+
+// beginRefreshLocked claims the single in-flight refresh slot.
+func (m *Manager) beginRefreshLocked() chan struct{} {
 	done := make(chan struct{})
 	m.inflight = done
-	m.lastAttempt = now
-	m.authMu.Unlock()
+	return done
+}
+
+// finishRefresh runs the claimed refresh. If wantID is still unknown afterwards
+// it is recorded as a miss before waiters wake up.
+func (m *Manager) finishRefresh(done chan struct{}, wantID string) {
 	defer func() {
 		m.authMu.Lock()
+		if _, ok := m.auths[wantID]; !ok && wantID != "" {
+			now := m.now()
+			for id, at := range m.misses {
+				if now.Sub(at) >= authRefreshInterval {
+					delete(m.misses, id)
+				}
+			}
+			m.misses[wantID] = now
+		}
 		m.inflight = nil
 		m.authMu.Unlock()
 		close(done)
@@ -372,11 +413,14 @@ func (m *Manager) reloadAuths() {
 }
 
 // authSnapshot returns the cached credential metadata and live in-use counts.
-func (m *Manager) authSnapshot() ([]pluginapi.HostAuthFileEntry, map[string]Limits) {
+// ok is false when the latest host.auth.list refresh failed, so the credential
+// list may be incomplete.
+func (m *Manager) authSnapshot() (entries []pluginapi.HostAuthFileEntry, inUse map[string]Limits, ok bool) {
 	m.authMu.Lock()
 	ordered := append([]pluginapi.HostAuthFileEntry(nil), m.ordered...)
+	ok = !m.refreshFail
 	m.authMu.Unlock()
-	return ordered, m.eng.snapshot()
+	return ordered, m.eng.snapshot(), ok
 }
 
 func metadataString(meta map[string]any, key string) string {

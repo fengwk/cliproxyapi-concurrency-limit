@@ -83,6 +83,7 @@ type usagePayload struct {
 	Auths  []authUsage     `json:"auths"`
 	Groups []providerGroup `json:"groups"`
 	Stale  []string        `json:"stale_auth_ids"`
+	ListOK bool            `json:"auth_list_ok"`
 	Config configSnapshot  `json:"config"`
 }
 
@@ -96,11 +97,12 @@ func (m *Manager) usageResponse() ([]byte, error) {
 		m.forceRefreshAuths()
 	}
 	cfg := m.config()
-	entries, inUse := m.authSnapshot()
+	entries, inUse, listOK := m.authSnapshot()
 
 	auths := make([]authUsage, 0, len(entries))
 	known := make(map[string]bool, len(entries))
 	groups := map[string]*providerGroup{}
+	listsConfigAuths := false
 
 	for _, entry := range entries {
 		id := strings.TrimSpace(entry.ID)
@@ -111,6 +113,9 @@ func (m *Manager) usageResponse() ([]byte, error) {
 			continue
 		}
 		known[id] = true
+		if configAuthProvider(id) != "" {
+			listsConfigAuths = true
+		}
 		provider := strings.TrimSpace(entry.Provider)
 		lim, level := cfg.Resolve(id, provider)
 		row := authUsage{
@@ -130,10 +135,21 @@ func (m *Manager) usageResponse() ([]byte, error) {
 		group.Auths = append(group.Auths, row)
 	}
 
+	// Providers with limits stay editable even when no credential is listed.
+	for provider := range cfg.Providers {
+		if groups[provider] == nil {
+			groups[provider] = &providerGroup{Provider: provider, Auths: []authUsage{}}
+		}
+	}
+
+	// A failed listing cannot prove that a configured credential is gone, and
+	// hosts before v8.1.34 never list config.yaml API keys.
 	stale := make([]string, 0)
-	for _, id := range sortedKeys(cfg.Auths) {
-		if !known[id] {
-			stale = append(stale, id)
+	if listOK {
+		for _, id := range sortedKeys(cfg.Auths) {
+			if !known[id] && (listsConfigAuths || configAuthProvider(id) == "") {
+				stale = append(stale, id)
+			}
 		}
 	}
 
@@ -146,6 +162,7 @@ func (m *Manager) usageResponse() ([]byte, error) {
 		Auths:  auths,
 		Groups: orderedGroups,
 		Stale:  stale,
+		ListOK: listOK,
 		Config: cfg.snapshot(),
 	}
 	return managementJSON(http.StatusOK, payload)

@@ -645,34 +645,64 @@ auths:
 	}
 }
 
-func TestAuthRefreshRateLimited(t *testing.T) {
+func TestUnknownAuthRefreshesImmediatelyThenBacksOff(t *testing.T) {
 	tm := newTestManager(t)
-	tm.configure(`
-providers:
-  codex:
-    admission: 1
-`)
-	tm.host.setEntries(pluginapi.HostAuthFileEntry{ID: "codex-a", Provider: "codex"})
+	tm.configure("providers: {codex: 1}")
+	a := pluginapi.HostAuthFileEntry{ID: "a", Provider: "codex"}
+	b := pluginapi.HostAuthFileEntry{ID: "b", Provider: "codex"}
+	tm.host.setEntries(a)
+	tm.afterAuth(afterAuthCall{RequestID: "r1", Metadata: sessionMetadata("a", "")})
 
-	// First cache miss triggers a refresh.
-	tm.afterAuth(afterAuthCall{RequestID: "r1", Metadata: sessionMetadata("codex-a", "")})
-	if got := tm.host.authListCalls(); got != 1 {
-		t.Fatalf("auth.list calls = %d, want 1", got)
+	// A credential added right after a refresh is limited from its first request.
+	tm.host.setEntries(a, b)
+	if r := tm.afterAuth(afterAuthCall{RequestID: "r2", Metadata: sessionMetadata("b", "")}); r.Terminate {
+		t.Fatal("first request on new auth refused")
 	}
-	// Another unknown ID within 5s must not refresh again.
-	tm.afterAuth(afterAuthCall{RequestID: "r2", Metadata: sessionMetadata("codex-unknown", "")})
-	if got := tm.host.authListCalls(); got != 1 {
-		t.Fatalf("auth.list calls = %d, want 1 (rate limited)", got)
+	if r := tm.afterAuth(afterAuthCall{RequestID: "r3", Metadata: sessionMetadata("b", "")}); !r.Terminate {
+		t.Fatal("new auth bypassed its provider limit")
 	}
-	// After 5s a miss may refresh again.
-	tm.advance(6 * time.Second)
-	tm.host.setEntries(
-		pluginapi.HostAuthFileEntry{ID: "codex-a", Provider: "codex"},
-		pluginapi.HostAuthFileEntry{ID: "codex-unknown", Provider: "codex"},
-	)
-	tm.afterAuth(afterAuthCall{RequestID: "r3", Metadata: sessionMetadata("codex-unknown", "")})
 	if got := tm.host.authListCalls(); got != 2 {
 		t.Fatalf("auth.list calls = %d, want 2", got)
+	}
+
+	// An ID the host does not know is looked up at most once per interval.
+	for i := 0; i < 3; i++ {
+		tm.afterAuth(afterAuthCall{RequestID: "u" + itoa(i), Metadata: sessionMetadata("ghost", "")})
+	}
+	if got := tm.host.authListCalls(); got != 3 {
+		t.Fatalf("auth.list calls = %d, want 3", got)
+	}
+	tm.advance(authRefreshInterval)
+	tm.afterAuth(afterAuthCall{RequestID: "u9", Metadata: sessionMetadata("ghost", "")})
+	if got := tm.host.authListCalls(); got != 4 {
+		t.Fatalf("auth.list calls = %d, want 4", got)
+	}
+}
+
+// Hosts before v8.1.34 leave config.yaml API keys out of host.auth.list.
+func TestConfigAPIKeyLimitedWhenHostDoesNotListIt(t *testing.T) {
+	for id, want := range map[string]string{
+		"claude:apikey:15eafae39806":                          "claude",
+		"gemini-interactions:apikey:15eafae39806-1":           "gemini-interactions",
+		"openai-compatibility:my-compat:69c1143b5944":         "openai-compatible-my-compat",
+		"openai-compatibility:a:b:69c1143b5944":               "openai-compatible-a:b",
+		"openai-compatibility:openai-compatibility:69c1143b5": "openai-compatibility",
+		"openai-compatibility:openai-compatible-x:69c1143b5":  "openai-compatible-x",
+		"codex-foo@example.com.json":                          "",
+		"other:thing:123":                                     "",
+	} {
+		if got := configAuthProvider(id); got != want {
+			t.Errorf("configAuthProvider(%q) = %q, want %q", id, got, want)
+		}
+	}
+	tm := newTestManager(t)
+	tm.configure("providers: {claude: 1}")
+	meta := sessionMetadata("claude:apikey:15eafae39806", "")
+	if r := tm.afterAuth(afterAuthCall{RequestID: "r1", Metadata: meta}); r.Terminate {
+		t.Fatal("first request refused")
+	}
+	if r := tm.afterAuth(afterAuthCall{RequestID: "r2", Metadata: meta}); !r.Terminate {
+		t.Fatal("config API key bypassed its provider limit")
 	}
 }
 

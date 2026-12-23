@@ -7,7 +7,7 @@ CLIProxyAPI 的每凭据在途并发限制插件。它在 **after-auth** 阶段�
 
 - 插件 ID / 模块名：`cliproxyapi-concurrency-limit`
 - 作者：fengwk，MIT 许可
-- 最低 CPA 版本：v8.0.80；已针对 v8.1.36 通过真实宿主集成测试。插件与宿主协商插件 schema：
+- 最低 CPA 版本：v8.0.80；已在 v8.1.36、v8.1.37 上通过真实宿主集成测试。插件与宿主协商插件 schema：
   宿主 schema 低于 10 时拒绝注册；v8.0.79 与 v8.0.80 都报告 schema 10，因此 schema 检查无法
   区分两者，在更老的宿主上 `TerminateScope: credential` 不生效，拒绝会退化为请求最终的 429。
 - Go SDK 固定：`github.com/router-for-me/CLIProxyAPI/v8 v8.1.36`（运行时与 v8.0.80+ 宿主协商 schema）
@@ -45,13 +45,13 @@ after-auth 拦截器
 - warm 条目超过 `warm_window` 自动过期；表容量上限 10 万，超出时每写入淘汰一条旧条目。
 - 超过 `max_lease_age` 的租约会被回收并通过 `host.log`（不可用时 stderr）发出告警；
   迟到的 completion 或重复 completion 都是空操作。
-- 维护周期（清理过期 warm 条目、回收过期租约、清扫墓碑）由 30 秒定时器驱动；请求路径不做
+- 维护周期（清理过期 warm 条目、回收过期租约、清扫完成标记）由 30 秒定时器驱动；请求路径不做
   任何全表扫描，单次请求开销与 warm 表大小无关。
-- **completion 之后的 RequestID 复用（WebSocket 多轮会话）**：每个 `RequestID` 完成后会留下
-  一个 10 分钟的墓碑（有界，最多 10 万条）。若宿主在一次 completion 之后用同一 `RequestID`
-  再次触发 after-auth，插件直接放行且不占用槽位——因为它的 completion 已经用掉，此时占用的
-  租约只能等 `max_lease_age` 回收。含义是：这类后续轮次**不受本插件限制**，只受上游自身限流约束；
-  普通 HTTP 请求的 completion 是每个 `RequestID` 的最后事件，因此不受影响。
+- 占用过名额的请求完成后保留 10 分钟完成标记（最多 10 万条），避免与 completion 竞争的
+  迟到 after-auth 占用一个没人释放的名额。
+- **WebSocket**：普通 Responses WebSocket 每轮单独计数。Codex 双向模式
+  （`response-steering: true`，默认关闭）下整条上游流是同一个请求，从首轮到流结束只占
+  一个名额，轮次之间空闲时也占用（依据 CPA 源码，未用真实 Codex 上游实测）。
 - 重新加载配置（reconfigure）保留当前计数、租约与 warm 表；调低上限不会驱逐在途请求。
 
 ## 配置
@@ -73,13 +73,14 @@ max_lease_age: 2h
 - **解析优先级**：`auths[id]` > `providers[provider]` > `default`。
   显式 `0`（或 `{0,0}`）会覆盖更低级别，表示该凭据不限。
 - **不限**：`admission == 0 && sticky == 0` 时插件对该凭据不做任何事——
-  不计数、不拒绝、不写 warm 表，completion 也是空操作；若该请求之前在别的凭据上
+  不计数、不拒绝、不保存任何记录，completion 也是空操作；若该请求之前在别的凭据上
   持有租约，则先释放它。
 - **校验**：负数、`admission == 0` 且 `sticky > 0`、非法时长、未知字段或未知取值形状
   都会让本次 reconfigure 被拒绝，宿主保留旧配置。允许超卖（例如准入 2、粘性 5）。
 - **provider 解析**：通过 `host.auth.list` 获取并缓存在内存；缓存未命中时刷新
-  （最多每 5 秒一次），调用管理用量接口时也会顺带刷新。查询失败时只应用
-  `auths[id]` 与 `default`。
+  （同一个未知 ID 最多每 5 秒查一次），调用管理用量接口时也会顺带刷新。查不到时只应用
+  `auths[id]` 与 `default`。CPA v8.1.34 之前该接口不返回 `config.yaml` 里的 AI 供应商，
+  插件会从凭据 ID 推导 provider，因此 provider 级上限仍然生效，但页面不会逐个列出这些凭据。
 - 文件型凭据的 `selected_auth_id` 是相对 auth-dir 的路径（如 `account.json`）；
   `config.yaml` 里的 API key 凭据 ID 由 key/base_url/proxy 哈希得到，改动这些值会让
   ID 变化，因此优先配置 provider 级限制。
@@ -136,8 +137,8 @@ make build
 
 - 资源页面（公开、无密钥）：`/v0/resource/plugins/cliproxyapi-concurrency-limit/ui`，
   菜单项名称 "Concurrency limit"。页面为中文：默认上限输入、按提供商分组的提供商级
-  准入/粘性输入、每个凭据行（标签、用量如 `准入 6/8　粘性 2/2` 或不限时的在途计数、
-  可选的按凭据覆盖输入，留空表示继承）、失效 auth 配置项及移除按钮。每 5 秒自动刷新用量。
+  准入/粘性输入、每个凭据行（标签、用量如 `准入 6/8　粘性 2/2` 或 `不限`、
+  可选的按凭据覆盖输入，留空表示继承，准入填 0 表示不限）、失效 auth 配置项及移除按钮。每 5 秒自动刷新用量。
 - 保存：浏览器直接调用 CPA 自带的
   `PATCH /v0/management/plugins/cliproxyapi-concurrency-limit/config`（带管理密钥），
   每次发送完整的 `default`、`providers`、`auths` 对象（该 PATCH 是浅合并）。
@@ -145,7 +146,7 @@ make build
   `GET /v0/management/plugins/cliproxyapi-concurrency-limit/usage`
   返回按提供商分组的凭据、每个凭据的 `id` / `label` / `provider` / 生效上限 `effective` /
   级别 `level`（auth/provider/default/unlimited）/ 在途 `in_use`、失效的 auth 配置 ID
-  列表以及当前配置。永不返回凭据、文件路径或密钥。
+  列表、凭据列表是否获取成功 `auth_list_ok` 以及当前配置。永不返回凭据、文件路径或密钥。
 
 ## 需要了解的交互
 

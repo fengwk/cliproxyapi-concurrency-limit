@@ -64,7 +64,7 @@ test("limitsValid refuses sticky without admission", () => {
   assert.equal(ui.limitsValid(0, 1), false);
 });
 
-test("formatUsage renders per-pool usage and unlimited live count", () => {
+test("formatUsage renders per-pool usage and plain unlimited", () => {
   assert.equal(
     ui.formatUsage({ admission: 8, sticky: 2 }, { admission: 6, sticky: 2 }),
     "准入 6/8　粘性 2/2"
@@ -73,7 +73,7 @@ test("formatUsage renders per-pool usage and unlimited live count", () => {
     ui.formatUsage({ admission: 4, sticky: 0 }, { admission: 1, sticky: 0 }),
     "准入 1/4"
   );
-  assert.equal(ui.formatUsage({ admission: 0, sticky: 0 }, { admission: 2, sticky: 0 }), "不限 · 在途 2");
+  assert.equal(ui.formatUsage({ admission: 0, sticky: 0 }, { admission: 2, sticky: 0 }), "不限");
 });
 
 test("normalizeUsagePayload keeps plain rows and validates shapes", () => {
@@ -95,7 +95,7 @@ test("normalizeUsagePayload keeps plain rows and validates shapes", () => {
   assert.equal(payload.ok, true);
   assert.equal(payload.auths.length, 2);
   assert.equal(payload.auths[0].usageText, "准入 6/8　粘性 2/2");
-  assert.equal(payload.auths[1].usageText, "不限 · 在途 1");
+  assert.equal(payload.auths[1].usageText, "不限");
   assert.equal(payload.auths[1].label, "<script>x</script>");
   assert.equal(payload.groups.length, 2);
   assert.deepEqual(payload.stale, ["gone.json"]);
@@ -110,7 +110,7 @@ test("cloneConfigDraft and buildConfigPatch round-trip and omit empty overrides"
   });
   assert.equal(draft.default.admission, "0");
   assert.equal(draft.providers.codex.admission, "8");
-  assert.equal(draft.providers.empty.admission, "");
+  assert.equal(draft.providers.empty.admission, "0");
   assert.equal(draft.auths["a.json"].sticky, "1");
 
   draft.providers.claude = { admission: "2", sticky: "" };
@@ -119,9 +119,43 @@ test("cloneConfigDraft and buildConfigPatch round-trip and omit empty overrides"
   assert.deepEqual(built.payload.default, { admission: 0, sticky: 0 });
   assert.deepEqual(built.payload.providers, {
     codex: { admission: 8, sticky: 2 },
+    empty: { admission: 0, sticky: 0 },
     claude: { admission: 2, sticky: 0 }
   });
-  assert.deepEqual(built.payload.auths, { "a.json": { admission: 3, sticky: 1 } });
+  assert.deepEqual(built.payload.auths, {
+    "a.json": { admission: 3, sticky: 1 },
+    "b.json": { admission: 0, sticky: 0 }
+  });
+
+  // Clearing admission inherits again, even if sticky was left at 0.
+  draft.providers.empty = { admission: "", sticky: "" };
+  draft.auths["b.json"] = { admission: "", sticky: "0" };
+  const cleared = ui.buildConfigPatch(draft).payload;
+  assert.equal("empty" in cleared.providers, false);
+  assert.equal("b.json" in cleared.auths, false);
+});
+
+test("saving another field keeps explicit unlimited overrides", async () => {
+  const { get, requests, settle } = await mountUi({ usage: {
+    auths: [{ id: "foo.json", label: "Foo", provider: "codex", effective: { admission: 0, sticky: 0 }, in_use: {}, level: "unlimited" }],
+    groups: [{ provider: "codex" }], stale_auth_ids: [],
+    config: { default: { admission: 3, sticky: 0 }, providers: { codex: { admission: 0, sticky: 0 } }, auths: { "foo.json": { admission: 0, sticky: 0 } } }
+  } });
+  get("default-admission").value = "4";
+  get("default-admission").handlers.input();
+  get("save-btn").handlers.click();
+  await settle();
+  const body = JSON.parse(requests.find((r) => r.init.method === "PATCH").init.body);
+  assert.deepEqual(body, {
+    default: { admission: 4, sticky: 0 },
+    providers: { codex: { admission: 0, sticky: 0 } },
+    auths: { "foo.json": { admission: 0, sticky: 0 } }
+  });
+});
+
+test("a failed credential listing is reported", async () => {
+  const { get } = await mountUi({ usage: { auths: [], groups: [], stale_auth_ids: [], auth_list_ok: false, config: {} } });
+  assert.match(get("status").textContent, /获取凭据列表失败/);
 });
 
 test("buildConfigPatch rejects invalid values and sticky without admission", () => {

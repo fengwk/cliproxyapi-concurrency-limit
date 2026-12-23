@@ -97,7 +97,7 @@
           <section class="card" aria-labelledby="default-heading">
             <div class="card-head">
               <h2 id="default-heading" class="card-title">默认上限</h2>
-              <p class="card-description">未单独配置的凭据沿用此处的放宽上限；0 表示不限。</p>
+              <p class="card-description">未单独配置的凭据沿用此处上限；0 表示不限。</p>
             </div>
             <div class="limit-form">
               <div class="field">
@@ -114,7 +114,7 @@
           <section class="card" aria-labelledby="providers-heading">
             <div class="card-head">
               <h2 id="providers-heading" class="card-title">按提供商</h2>
-              <p class="card-description">空值表示继承默认上限；整数表示仅设置准入并发。</p>
+              <p class="card-description">留空继承上一级，准入填 0 表示不限。</p>
             </div>
             <div id="provider-groups" class="provider-groups">
               <p class="empty-cell">尚未加载。</p>

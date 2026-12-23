@@ -88,9 +88,8 @@ func (e *engine) admit(requestID, authID, callerScope, sessionID, parentSessionI
 	e.mu.Lock()
 
 	if e.isCompletedLocked(requestID, now) {
-		// The lifecycle for this RequestID already finished and the host is
-		// reusing it (websocket turn reuse). Completion will not fire again,
-		// so take no lease and let the request pass unlimited.
+		// The lifecycle for this RequestID already finished. Completion will
+		// not fire again, so a lease taken here would leak until reaped.
 		e.mu.Unlock()
 		return false
 	}
@@ -160,17 +159,20 @@ func (e *engine) admit(requestID, authID, callerScope, sessionID, parentSessionI
 // complete releases the lease owned by requestID. Unknown and duplicate
 // completions are no-ops for counts. A successful request with a session
 // identity also upserts the warm binding; failed, canceled and rejected
-// requests never write. Every completion leaves a short-lived tombstone so a
-// host that reuses the RequestID afterwards is allowed without a lease.
+// requests never write. Releasing a lease leaves a short-lived tombstone so an
+// after-auth racing with completion cannot take a lease nobody would release.
+// Requests without a lease (unlimited credentials) store nothing.
 func (e *engine) complete(requestID string, succeeded bool) {
 	now := e.now()
 	e.mu.Lock()
 	entry, ok := e.leases[requestID]
-	if ok {
-		e.releaseLocked(requestID)
+	if !ok {
+		e.mu.Unlock()
+		return
 	}
+	e.releaseLocked(requestID)
 	e.rememberCompletedLocked(requestID, now)
-	if !ok || !succeeded || entry.sessionKey == "" {
+	if !succeeded || entry.sessionKey == "" {
 		e.mu.Unlock()
 		return
 	}
