@@ -524,3 +524,13 @@ test("ui.html stays CSP compatible and free of inline handlers", () => {
   assert.ok(html.includes('src="./ui.js" defer'));
   assert.ok(html.includes("cliproxyapi-concurrency-limit"));
 });
+
+test("config.yaml API keys are marked as AI providers", async () => {
+  const usage = JSON.parse(JSON.stringify(BASE_USAGE));
+  usage.auths[0].configured = true;
+  const { get } = await mountUi({ usage });
+  const rows = get("provider-groups").querySelectorAll("tr");
+  const badges = (row) => row.querySelectorAll("span").filter((s) => s.textContent === "AI 供应商").length;
+  assert.equal(badges(rows[1]), 1);
+  assert.equal(badges(rows[2]), 0);
+});

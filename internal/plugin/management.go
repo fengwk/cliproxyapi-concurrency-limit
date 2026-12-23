@@ -3,6 +3,7 @@ package plugin
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -66,12 +67,14 @@ func (m *Manager) handleManagement(request []byte) ([]byte, error) {
 // authUsage is one credential row in the usage payload. It never carries
 // credentials, file paths or API keys.
 type authUsage struct {
-	ID        string `json:"id"`
-	Label     string `json:"label"`
-	Provider  string `json:"provider"`
-	Effective Limits `json:"effective"`
-	Level     string `json:"level"`
-	InUse     Limits `json:"in_use"`
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Provider string `json:"provider"`
+	// Configured marks an API key from config.yaml (an "AI provider" in CPA's UI).
+	Configured bool   `json:"configured,omitempty"`
+	Effective  Limits `json:"effective"`
+	Level      string `json:"level"`
+	InUse      Limits `json:"in_use"`
 }
 
 type providerGroup struct {
@@ -119,12 +122,13 @@ func (m *Manager) usageResponse() ([]byte, error) {
 		provider := strings.TrimSpace(entry.Provider)
 		lim, level := cfg.Resolve(id, provider)
 		row := authUsage{
-			ID:        id,
-			Label:     displayLabel(entry),
-			Provider:  provider,
-			Effective: lim,
-			Level:     level,
-			InUse:     inUse[id],
+			ID:         id,
+			Label:      displayLabel(entry),
+			Provider:   provider,
+			Configured: configAuthProvider(id) != "",
+			Effective:  lim,
+			Level:      level,
+			InUse:      inUse[id],
 		}
 		auths = append(auths, row)
 		group := groups[provider]
@@ -169,6 +173,13 @@ func (m *Manager) usageResponse() ([]byte, error) {
 }
 
 func displayLabel(entry pluginapi.HostAuthFileEntry) string {
+	// CPA labels config.yaml keys "<provider>-apikey" and does not expose the
+	// configured name, so the upstream host is what tells them apart.
+	if configAuthProvider(entry.ID) != "" && strings.HasSuffix(entry.Label, "-apikey") {
+		if parsed, err := url.Parse(strings.TrimSpace(entry.BaseURL)); err == nil && parsed.Host != "" {
+			return parsed.Host
+		}
+	}
 	for _, candidate := range []string{entry.Label, entry.Email, entry.Name, entry.ID} {
 		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
 			return trimmed

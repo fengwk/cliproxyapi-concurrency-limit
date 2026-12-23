@@ -238,3 +238,19 @@ func TestManagementUsageListFailureIsNotStale(t *testing.T) {
 		t.Fatalf("stale = %v", p.Stale)
 	}
 }
+
+func TestDisplayLabelIdentifiesConfigAPIKeys(t *testing.T) {
+	for _, tc := range []struct {
+		entry pluginapi.HostAuthFileEntry
+		want  string
+	}{
+		{pluginapi.HostAuthFileEntry{ID: "codex:apikey:7dc6573b0774", Label: "codex-apikey", BaseURL: "https://user:pw@amr-link.open-design.ai/v1?k=x"}, "amr-link.open-design.ai"},
+		{pluginapi.HostAuthFileEntry{ID: "gemini:apikey:7dc6573b0774", Label: "gemini-apikey"}, "gemini-apikey"},
+		{pluginapi.HostAuthFileEntry{ID: "openai-compatibility:foo:7dc6573b0774", Label: "Foo", BaseURL: "https://example.com/v1"}, "Foo"},
+		{pluginapi.HostAuthFileEntry{ID: "a.json", Label: "my-apikey", BaseURL: "https://example.com"}, "my-apikey"},
+	} {
+		if got := displayLabel(tc.entry); got != tc.want {
+			t.Errorf("displayLabel(%q) = %q, want %q", tc.entry.ID, got, tc.want)
+		}
+	}
+}

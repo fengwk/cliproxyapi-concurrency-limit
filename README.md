@@ -139,6 +139,8 @@ make build
   菜单项名称 "Concurrency limit"。页面为中文：默认上限输入、按提供商分组的提供商级
   准入/粘性输入、每个凭据行（标签、用量如 `准入 6/8　粘性 2/2` 或 `不限`、
   可选的按凭据覆盖输入，留空表示继承，准入填 0 表示不限）、失效 auth 配置项及移除按钮。每 5 秒自动刷新用量。
+- `config.yaml` 里的 AI 供应商带“AI 供应商”标记。CPA 不向插件提供其配置名称，因此显示上游
+  域名；OpenAI 兼容供应商显示配置的名称，分组名为 `openai-compatible-<名称>`。
 - 保存：浏览器直接调用 CPA 自带的
   `PATCH /v0/management/plugins/cliproxyapi-concurrency-limit/config`（带管理密钥），
   每次发送完整的 `default`、`providers`、`auths` 对象（该 PATCH 是浅合并）。

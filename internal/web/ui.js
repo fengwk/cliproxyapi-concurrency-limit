@@ -155,6 +155,7 @@ function normalizeUsagePayload(payload) {
         effective: effective,
         inUse: inUse,
         level: typeof entry.level === "string" ? entry.level : "",
+        configured: entry.configured === true,
         usageText: formatUsage(effective, inUse)
       });
     }
@@ -960,6 +961,12 @@ function initUi() {
         idLine.className = "auth-id";
         idLine.textContent = row.id;
         nameCell.appendChild(idLine);
+        if (row.configured) {
+          var source = doc.createElement("span");
+          source.className = "level-badge";
+          source.textContent = "AI 供应商";
+          nameCell.appendChild(source);
+        }
         if (row.level && row.level !== "unlimited") {
           var level = doc.createElement("span");
           level.className = "level-badge";
